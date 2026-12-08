@@ -1,3 +1,5 @@
+English | [简体中文](README.zh-CN.md)
+
 # ESP32 + INMP441 audio pipeline
 
 [![CI](https://github.com/Ri4ards2006/esp32-inmp441-mic/actions/workflows/ci.yml/badge.svg)](https://github.com/Ri4ards2006/esp32-inmp441-mic/actions/workflows/ci.yml)

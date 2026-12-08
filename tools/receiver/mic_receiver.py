@@ -109,7 +109,7 @@ class StreamAssembler:
         if self._last_seq is not None:
             ahead = (p.seq - self._last_seq) & 0xFFFFFFFF
             behind = (self._last_seq - p.seq) & 0xFFFFFFFF
-            if 0 < behind <= REORDER_WINDOW and p.seq != 0:
+            if 0 <= behind <= REORDER_WINDOW and not (p.seq == 0 and self._last_seq != 0):
                 self.late_packets += 1
                 return out
             if p.seq == 0 or (behind > REORDER_WINDOW and ahead >= 0x80000000):
@@ -117,15 +117,16 @@ class StreamAssembler:
                 self._expected_idx = None
             elif ahead > 1:
                 self.lost_packets += ahead - 1
-        if self._expected_idx is not None and p.sample_index > self._expected_idx:
-            gap = p.sample_index - self._expected_idx
-            self.gap_samples += gap
-            fill = min(gap, int(self.max_gap_s * p.sample_rate))
-            if fill:
-                out.append(np.zeros(fill, dtype=np.int16))
+        if self._expected_idx is not None:
+            gap = (p.sample_index - self._expected_idx) & 0xFFFFFFFF
+            if 0 < gap < 0x80000000:
+                self.gap_samples += gap
+                fill = min(gap, int(self.max_gap_s * p.sample_rate))
+                if fill:
+                    out.append(np.zeros(fill, dtype=np.int16))
         out.append(p.pcm)
         self._last_seq = p.seq
-        self._expected_idx = p.sample_index + len(p.pcm)
+        self._expected_idx = (p.sample_index + len(p.pcm)) & 0xFFFFFFFF
         return out
 
 
@@ -143,7 +144,7 @@ class WavSink:
         self._w: wave.Wave_write | None = None
 
     def write(self, fs: int, chunks: list[np.ndarray]) -> None:
-        if self.path is None:
+        if self.path is None or not chunks:
             return
         if self._w is None:
             self._w = wave.open(str(self.path), "wb")
@@ -247,23 +248,22 @@ def simulate(target: str, seconds: float, fs: int = 16000, n: int = 512) -> None
     """Send a synthetic log sweep 200 Hz -> 4 kHz at real-time pace (no hardware)."""
     host, _, port = target.partition(":")
     addr = (host, int(port or 5005))
-    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    frames = int(seconds * fs / n)
-    t0 = time.monotonic()
-    phase = 0.0
-    for i in range(frames):
-        f = 200.0 * (4000.0 / 200.0) ** (i / max(1, frames - 1))
-        ph = phase + 2 * np.pi * f * np.arange(n) / fs
-        phase = float(ph[-1] + 2 * np.pi * f / fs)
-        x = 0.25 * np.sin(ph)
-        pcm = np.round(x * 32767).astype(np.int16)
-        rms = float(np.sqrt(np.mean(x**2)))
-        p = Packet(True, i, i * n, fs, 20 * np.log10(rms), 20 * np.log10(0.25), f, -90.0, 0, pcm)
-        tx.sendto(encode_packet(p), addr)
-        sleep = t0 + (i + 1) * n / fs - time.monotonic()
-        if sleep > 0:
-            time.sleep(sleep)
-    tx.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+        frames = int(seconds * fs / n)
+        t0 = time.monotonic()
+        phase = 0.0
+        for i in range(frames):
+            f = 200.0 * (4000.0 / 200.0) ** (i / max(1, frames - 1))
+            ph = phase + 2 * np.pi * f * np.arange(n) / fs
+            phase = float(ph[-1] + 2 * np.pi * f / fs)
+            x = 0.25 * np.sin(ph)
+            pcm = np.round(x * 32767).astype(np.int16)
+            rms = float(np.sqrt(np.mean(x**2)))
+            p = Packet(True, i, i * n, fs, 20 * np.log10(rms), 20 * np.log10(0.25), f, -90.0, 0, pcm)
+            tx.sendto(encode_packet(p), addr)
+            sleep = t0 + (i + 1) * n / fs - time.monotonic()
+            if sleep > 0:
+                time.sleep(sleep)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -282,25 +282,25 @@ def main(argv: list[str] | None = None) -> int:
         simulate(a.simulate, a.seconds)
         return 0
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((a.bind, a.port))
-    print(f"[rx] listening on {a.bind}:{a.port}" + (f", recording to {a.wav}" if a.wav else ""))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((a.bind, a.port))
+        print(f"[rx] listening on {a.bind}:{a.port}" + (f", recording to {a.wav}" if a.wav else ""))
 
-    if a.no_plot:
-        last = [0.0]
+        if a.no_plot:
+            last = [0.0]
 
-        def report(p: Packet, asm: StreamAssembler) -> None:
-            now = time.monotonic()
-            if now - last[0] >= 1.0:
-                last[0] = now
-                print(f"[rx] pkts={asm.packets} lost={asm.lost_packets} gap={asm.gap_samples} "
-                      f"rms={p.rms_dbfs:.1f} dBFS f0={p.peak_hz:.0f} Hz vad={int(p.voice)} "
-                      f"dev_drops={p.frames_dropped}")
+            def report(p: Packet, asm: StreamAssembler) -> None:
+                now = time.monotonic()
+                if now - last[0] >= 1.0:
+                    last[0] = now
+                    print(f"[rx] pkts={asm.packets} lost={asm.lost_packets} gap={asm.gap_samples} "
+                          f"rms={p.rms_dbfs:.1f} dBFS f0={p.peak_hz:.0f} Hz vad={int(p.voice)} "
+                          f"dev_drops={p.frames_dropped}")
 
-        asm = receive(sock, a.wav, a.max_packets, None, report)
-    else:
-        asm = live_plot(sock, a.wav, a.window)
+            asm = receive(sock, a.wav, a.max_packets, None, report)
+        else:
+            asm = live_plot(sock, a.wav, a.window)
     print(f"[rx] done: packets={asm.packets} lost={asm.lost_packets} late={asm.late_packets} "
           f"gap_samples={asm.gap_samples} restarts={asm.restarts}")
     return 0

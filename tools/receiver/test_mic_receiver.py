@@ -119,3 +119,30 @@ def test_udp_loopback_writes_wav(tmp_path):
         assert w.getsampwidth() == 2
         assert w.getnchannels() == 1
         assert w.getnframes() == 5 * 512
+
+
+def test_stream_discards_duplicate_and_late_packets():
+    s = mr.StreamAssembler()
+    assert len(s.push(_pkt(5, 20))) == 1
+    assert s.push(_pkt(5, 20)) == []  # duplicate seq
+    assert s.push(_pkt(4, 16)) == []  # late out-of-order seq within REORDER_WINDOW
+    assert s.late_packets == 2
+    assert s.restarts == 0
+    assert s.lost_packets == 0
+
+
+def test_stream_handles_32bit_sample_index_wraparound():
+    s = mr.StreamAssembler()
+    s.push(_pkt(10, 0xFFFFFFFC, n=4))
+    out = s.push(_pkt(11, 4, n=4))  # wrapped past 2^32 with a 4-sample gap (0..3)
+    assert s.restarts == 0
+    assert s.gap_samples == 4
+    assert sum(len(c) for c in out) == 8
+
+
+def test_wav_sink_skips_empty_chunks(tmp_path):
+    wav_path = tmp_path / "empty.wav"
+    sink = mr.WavSink(wav_path)
+    sink.write(16000, [])
+    sink.close()
+    assert not wav_path.exists()

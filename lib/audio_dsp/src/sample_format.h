@@ -56,6 +56,7 @@ inline float s24_to_float(int32_t s24) {
 
 /// Convert a normalised float to int16 PCM with rounding and saturation.
 inline int16_t float_to_s16(float x) {
+    if (std::isnan(x)) return 0;
     float v = x * 32768.0f;
     v = v >= 0.0f ? v + 0.5f : v - 0.5f;  // round half away from zero
     if (v >= 32767.0f) return 32767;

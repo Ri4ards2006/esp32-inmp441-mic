@@ -47,6 +47,11 @@ void test_float_to_s16_rounds_and_clips() {
     TEST_ASSERT_EQUAL_INT16(-32768, float_to_s16(-3.0f));
 }
 
+void test_float_to_s16_nan_returns_zero() {
+    TEST_ASSERT_EQUAL_INT16(0, float_to_s16(NAN));
+    TEST_ASSERT_EQUAL_INT16(0, float_to_s16(-NAN));
+}
+
 void test_dc_blocker_coefficient_from_cutoff() {
     // R = exp(-2*pi*fc/fs)
     float r = DcBlocker::coefficient(20.0f, 16000.0f);
@@ -105,6 +110,7 @@ int main() {
     RUN_TEST(test_slot_to_s24_discards_low_byte);
     RUN_TEST(test_s24_to_float_range_is_symmetric_power_of_two);
     RUN_TEST(test_float_to_s16_rounds_and_clips);
+    RUN_TEST(test_float_to_s16_nan_returns_zero);
     RUN_TEST(test_dc_blocker_coefficient_from_cutoff);
     RUN_TEST(test_dc_blocker_removes_constant_offset);
     RUN_TEST(test_dc_blocker_passes_1khz_sine_nearly_unchanged);

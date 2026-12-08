@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -46,5 +49,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: pytest
-        run: uv run --no-project --python 3.12 --with numpy --with pytest pytest -q tools/receiver
+      - name: Syntax check & pytest
+        run: |
+          python3 -m py_compile tools/receiver/mic_receiver.py tools/receiver/test_mic_receiver.py
+          uv run --no-project --python 3.12 --with numpy --with pytest pytest -q tools/receiver
+
+  docs-and-scripts:
+    name: Docs & shell lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax & ShellCheck
+        run: |
+          bash -n scripts/edge-impulse-connect.sh
+          shellcheck scripts/edge-impulse-connect.sh
+      - name: Verify READMEs, language switchers, and relative links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          en = root / "README.md"
+          zh = root / "README.zh-CN.md"
+          assert en.is_file(), "README.md missing"
+          assert zh.is_file(), "README.zh-CN.md missing"
+          assert "README.zh-CN.md" in en.read_text(encoding="utf-8").splitlines()[0], "Missing zh-CN switcher in README.md"
+          assert "README.md" in zh.read_text(encoding="utf-8").splitlines()[0], "Missing EN switcher in README.zh-CN.md"
+
+          files = [en, zh] + sorted((root / "docs" / "zh-CN").glob("*.md"))
+          link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+          errors = []
+          for f in files:
+              text = f.read_text(encoding="utf-8")
+              for m in link_re.finditer(text):
+                  target = m.group(1).strip().split("#")[0]
+                  if not target or target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  resolved = (f.parent / target).resolve()
+                  if not resolved.exists():
+                      errors.append(f"{f}: broken link -> {target}")
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {len(files)} markdown files, 0 broken relative links.")
+          PY
